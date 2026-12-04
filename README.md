@@ -95,12 +95,26 @@ On your fork:
 That's the whole stack: your agent's devotional publishes itself daily to a
 public URL, and the Actions tab has a "Run workflow" button to test on demand.
 
+GitHub's scheduler can run hours late, so the workflow fires every hour and
+the first run at or after 6 AM writes the post; the rest do nothing. If a day
+is ever skipped, the next run fills it in under that day's date, so the
+streak holds.
+
+**Change the model** (no code, takes a minute): on GitHub go to Settings →
+Secrets and variables → Actions → **Variables** tab → **`LLM_MODEL`**, and
+set it to any model id from [openrouter.ai/models](https://openrouter.ai/models),
+for example `anthropic/claude-sonnet-5.5` or `anthropic/claude-opus-5.5`.
+The next post uses it. Each post file records the model that wrote it
+(`"model"` in `blog/YYYY-MM-DD.json`). If the id is mistyped, the run falls
+back to the built-in default and shows a yellow warning instead of missing
+the day.
+
 **Or schedule it on your own machine** (cron, DST-aware — see the comments in
 [`scripts/daily-blog.sh`](scripts/daily-blog.sh)):
 
 ```cron
+0 10 * * * /path/to/scripture-and-the-way/scripts/daily-blog.sh
 0 11 * * * /path/to/scripture-and-the-way/scripts/daily-blog.sh
-0 12 * * * /path/to/scripture-and-the-way/scripts/daily-blog.sh
 ```
 
 Both entries are intentional: the script checks whether it's `BLOG_HOUR`

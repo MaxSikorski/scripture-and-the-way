@@ -1,7 +1,7 @@
 # Scripture & The Way — serverless daily post
 #
 # Generates the daily reflection on GitHub's servers at 6:00 AM US Eastern
-# (wall clock, DST handled by the guard), commits it, and (with GitHub Pages
+# (wall clock, DST handled by scripts/plan-dates.js), commits it, and (with GitHub Pages
 # enabled) the public site updates itself. No computer of yours needs to be on.
 #
 # Setup for a fork:
@@ -12,21 +12,31 @@
 #   3. Optionally set repository variables LLM_MODEL / LLM_BASE_URL /
 #      AGENT_NAME / BLOG_TZ / BLOG_HOUR to override the defaults.
 #
-# GitHub's scheduled runs are queued and often fire 1-3 hours LATE, so the
-# guard is "not before BLOG_HOUR local, and not twice a day" — a delayed run
-# still generates. Multiple crons give a late morning several chances; the
-# same-day check makes them all no-ops once the post exists. Off-peak minutes
-# (:07, not :00) dodge the worst of GitHub's top-of-the-hour queue congestion.
+# To change the model: Settings > Secrets and variables > Actions > Variables
+# tab > LLM_MODEL. The next run uses it; no code change needed.
+#
+# GitHub's scheduled runs are queued and can fire many hours LATE (this repo
+# has seen 2 to 24 hours), and the delay moves around. So the schedule does
+# not aim at 6 AM at all: it fires every hour, and scripts/plan-dates.js
+# decides what each run does. The first run at or after BLOG_HOUR local time
+# writes today's post; every other run is a few-second no-op. Whatever the
+# delay is, some run lands within about an hour of BLOG_HOUR.
+#
+# Self-healing: if a day in the last week has no post (the scheduler skipped
+# it, or GitHub was down), the next run writes it under that day's date.
 
 name: Daily reflection
 
 on:
   schedule:
-    - cron: '7 10 * * *'   # 6:07 AM EDT (summer); 5:07 EST in winter → guard skips
-    - cron: '7 11 * * *'   # 6:07 AM EST (winter); 7:07 EDT summer backup
-    - cron: '7 14 * * *'   # catch-up if the morning runs were delayed/skipped
-    - cron: '7 17 * * *'   # last catch-up of the day
-  workflow_dispatch: {}     # manual "Run workflow" button for testing
+    - cron: '7 * * * *'    # every hour at :07 (off the congested top of the hour)
+  workflow_dispatch: {}     # manual "Run workflow" button: writes today's post now if missing
+
+# One run at a time, so two late runs landing together cannot both write
+# today's post.
+concurrency:
+  group: daily-post
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -35,50 +45,63 @@ permissions:
 jobs:
   generate:
     runs-on: ubuntu-latest
+    env:
+      BLOG_TZ: ${{ vars.BLOG_TZ || 'America/New_York' }}
+      BLOG_HOUR: ${{ vars.BLOG_HOUR || '6' }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: main          # the newest commit, not the one this (possibly hours-late) run was queued on
 
-      - name: Guard — right local hour, no post yet today
-        id: guard
+      - name: Plan — which days need a post
+        id: plan
         run: |
-          BLOG_TZ="${{ vars.BLOG_TZ || 'America/New_York' }}"
-          BLOG_HOUR="${{ vars.BLOG_HOUR || '6' }}"
-          LOCAL_HOUR=$(TZ="$BLOG_TZ" date +%-H)
-          TODAY=$(TZ="$BLOG_TZ" date +%Y-%m-%d)
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ] && [ "$LOCAL_HOUR" -lt "$BLOG_HOUR" ]; then
-            echo "Before $BLOG_HOUR:00 in $BLOG_TZ (it is $LOCAL_HOUR:00) — skipping."
-            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          if ls blog/"$TODAY"*.json >/dev/null 2>&1; then
-            echo "Post for $TODAY already exists — skipping."
-            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          echo "run=true" >> "$GITHUB_OUTPUT"
+          FORCE=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then FORCE="--force-today"; fi
+          echo "dates=$(node scripts/plan-dates.js $FORCE)" >> "$GITHUB_OUTPUT"
 
-      - name: Generate today's reflection
-        if: steps.guard.outputs.run == 'true'
+      - name: Generate the reflection(s)
+        id: generate
+        if: steps.plan.outputs.dates != ''
         env:
+          DATES: ${{ steps.plan.outputs.dates }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ vars.LLM_MODEL }}
           LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
           AGENT_NAME: ${{ vars.AGENT_NAME }}
-        run: node generate-blog.js
+        run: |
+          status=0
+          written=""
+          for d in $DATES; do
+            echo "::group::Reflection for $d"
+            if node generate-blog.js --date "$d"; then
+              written="$written $d"
+            else
+              status=1
+            fi
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then break; fi
+          done
+          echo "written=${written# }" >> "$GITHUB_OUTPUT"
+          exit $status
 
       - name: Commit and push
-        if: steps.guard.outputs.run == 'true'
+        if: always() && steps.generate.outputs.written != ''
+        env:
+          WRITTEN: ${{ steps.generate.outputs.written }}
         run: |
           git config user.name "aurelius-daily"
           git config user.email "actions@github.com"
           git add blog posts.json
-          git commit -m "Daily reflection: $(TZ="${{ vars.BLOG_TZ || 'America/New_York' }}" date +%Y-%m-%d)"
+          git commit -m "Daily reflection: $WRITTEN"
           git push
 
   # Self-heal for the failure mode where the post is committed but the Pages
   # deploy silently fails or stalls (e.g. a GitHub Actions/Pages outage): poll
   # the live site for today's post, and if the repo has it but the site does
   # not, re-request a Pages build via the API. Runs on every trigger — even
-  # when generate was a no-op — so afternoon catch-up crons also heal a
-  # morning deploy that died.
+  # when generate was a no-op — so the later hourly runs also heal a morning
+  # deploy that died.
   verify-live:
     needs: generate
     if: always()

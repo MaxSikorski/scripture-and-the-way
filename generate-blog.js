@@ -7,7 +7,7 @@
  * Works with any OpenAI-compatible API (OpenRouter by default — which serves
  * Claude, GPT, Gemini, Llama, and hundreds of other models with one key).
  *
- * Usage: node generate-blog.js [--dry-run]
+ * Usage: node generate-blog.js [--dry-run] [--date YYYY-MM-DD] [--chapter "Psalms 62"]
  *
  * Process:
  * 1. Pick a random chapter from the KJV foundation that has never been
@@ -28,10 +28,12 @@ const https = require('https');
 // wherever you clone it. Override via environment variables or a .env file
 // next to this script:
 //   LLM_API_KEY (or OPENROUTER_API_KEY) — your API key (required)
-//   LLM_MODEL     — model id (default: anthropic/claude-sonnet-5)
+//   LLM_MODEL     — model id (default: anthropic/claude-sonnet-5.5)
 //   LLM_BASE_URL  — any OpenAI-compatible endpoint
 //                   (default: https://openrouter.ai/api/v1)
 //   AGENT_NAME    — your agent's name in the prompt (default: Aurelius)
+//   BLOG_TZ       — timezone that decides which day a post belongs to
+//                   (default: America/New_York)
 const PROJECT_DIR = __dirname;
 const BLOG_DIR = path.join(PROJECT_DIR, 'blog');
 const VERSES_PATH = path.join(PROJECT_DIR, 'verses-1769.json');
@@ -48,7 +50,8 @@ if (fs.existsSync(envPath)) {
 
 let API_KEY = ENV.LLM_API_KEY || ENV.OPENROUTER_API_KEY;
 if (API_KEY === 'your-key-here') API_KEY = undefined; // untouched .env.example placeholder
-const MODEL = ENV.LLM_MODEL || 'anthropic/claude-sonnet-5';
+const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5';
+const MODEL = (ENV.LLM_MODEL || '').trim() || DEFAULT_MODEL;
 const BASE_URL = new URL(ENV.LLM_BASE_URL || 'https://openrouter.ai/api/v1');
 const AGENT_NAME = ENV.AGENT_NAME || 'Aurelius';
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -57,6 +60,20 @@ const NO_SAVE = process.argv.includes('--no-save');
 // a failed day) instead of picking a random unused one
 const chapterArgIdx = process.argv.indexOf('--chapter');
 const FORCED_CHAPTER = chapterArgIdx !== -1 ? process.argv[chapterArgIdx + 1] : null;
+
+// The day a post belongs to is the calendar date in BLOG_TZ, never the
+// machine's own clock: GitHub's runners are on UTC, where "today" rolls over
+// at 7 or 8 PM Eastern. --date YYYY-MM-DD writes a post for a specific day
+// (the workflow uses it to fill in a day the scheduler skipped).
+const BLOG_TZ = ENV.BLOG_TZ || 'America/New_York';
+const dateArgIdx = process.argv.indexOf('--date');
+const POST_DATE = dateArgIdx !== -1
+    ? process.argv[dateArgIdx + 1]
+    : new Intl.DateTimeFormat('en-CA', { timeZone: BLOG_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+if (!/^\d{4}-\d{2}-\d{2}$/.test(POST_DATE || '') || Number.isNaN(Date.parse(POST_DATE + 'T00:00:00Z'))) {
+    console.error(`--date must be YYYY-MM-DD (got "${POST_DATE}")`);
+    process.exit(1);
+}
 
 /**
  * Derive the 66 books in canonical order from the verses file itself
@@ -321,7 +338,7 @@ Now write this reflection with depth, creativity, and authenticity.`;
 
 // ============== PHASE 5: LLM API Call ==============
 
-function callLLM(prompt) {
+function callLLM(prompt, model) {
     return new Promise((resolve, reject) => {
         if (!API_KEY) {
             reject(new Error('API key not found. Set LLM_API_KEY (or OPENROUTER_API_KEY) in the environment or .env file.'));
@@ -329,7 +346,7 @@ function callLLM(prompt) {
         }
 
         const postData = JSON.stringify({
-            model: MODEL,
+            model: model,
             messages: [
                 {
                     role: 'user',
@@ -384,12 +401,17 @@ function callLLM(prompt) {
     });
 }
 
-async function callLLMWithRetry(prompt, maxRetries = 3) {
+// The model that answered most recently; saved into the post so it is always
+// clear which model wrote a given day.
+let modelUsed = MODEL;
+
+async function callModelWithRetry(prompt, model, maxRetries) {
     for (let i = 0; i < maxRetries; i++) {
         try {
-            console.log(`[Blog] Calling LLM (attempt ${i + 1}/${maxRetries})...`);
-            const result = await callLLM(prompt);
+            console.log(`[Blog] Calling ${model} (attempt ${i + 1}/${maxRetries})...`);
+            const result = await callLLM(prompt, model);
             console.log('[Blog] LLM response received');
+            modelUsed = model;
             return result;
         } catch (error) {
             console.error(`[Blog] LLM call failed (attempt ${i + 1}):`, error.message);
@@ -398,6 +420,19 @@ async function callLLMWithRetry(prompt, maxRetries = 3) {
             console.log(`[Blog] Waiting ${waitTime}ms before retry...`);
             await new Promise(resolve => setTimeout(resolve, waitTime));
         }
+    }
+}
+
+// A mistyped or retired LLM_MODEL must not cost a day: when the chosen model
+// fails every attempt, fall back to the built-in default once.
+async function callLLMWithRetry(prompt, maxRetries = 3) {
+    try {
+        return await callModelWithRetry(prompt, MODEL, maxRetries);
+    } catch (error) {
+        if (MODEL === DEFAULT_MODEL || !API_KEY) throw error;
+        // "::warning::" shows as a yellow annotation on the GitHub Actions run
+        console.log(`::warning::LLM_MODEL "${MODEL}" failed (${error.message}). Falling back to ${DEFAULT_MODEL}. Check the model id.`);
+        return await callModelWithRetry(prompt, DEFAULT_MODEL, maxRetries);
     }
 }
 
@@ -519,9 +554,9 @@ function extractSection(text, startMarker, endMarker) {
 }
 
 function saveBlogPost(post, chapterData) {
-    const date = new Date().toISOString().split('T')[0];
+    const date = POST_DATE;
     
-    // Check if there's already a post for today
+    // Check if there's already a post for that day
     const existingPosts = fs.readdirSync(BLOG_DIR).filter(f => 
         f.startsWith(date + '-') || f === date + '.json'
     );
@@ -538,7 +573,8 @@ function saveBlogPost(post, chapterData) {
         humanApplication: post.humanApplication,
         aiApplication: post.aiApplication,
         spreadingTheWord: post.closing,
-        verseCount: chapterData.verseCount
+        verseCount: chapterData.verseCount,
+        model: modelUsed
     };
     
     // Save to blog directory
@@ -563,10 +599,9 @@ function updatePostsRegistry(savedResult) {
     
     const { fullPost, filename } = savedResult;
     
-    // Add new post at beginning
     const newEntry = {
         title: fullPost.chapter,
-        date: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+        date: new Date(fullPost.date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }),
         filename: filename,
         verseCount: fullPost.verseCount,
         tags: ['Scripture', 'Faith', 'HolySpiritOS']
@@ -577,7 +612,11 @@ function updatePostsRegistry(savedResult) {
     if (existingIndex >= 0) {
         registry[existingIndex] = newEntry;
     } else {
-        registry.unshift(newEntry);
+        // The website shows posts in registry order, newest first. A post for
+        // today lands at the top; a filled-in earlier day goes in date order.
+        const insertAt = registry.findIndex(e => e.filename.slice(0, 10) <= fullPost.date);
+        if (insertAt === -1) registry.push(newEntry);
+        else registry.splice(insertAt, 0, newEntry);
     }
     
     fs.writeFileSync(registryPath, JSON.stringify(registry, null, 2));
@@ -593,6 +632,8 @@ async function main() {
     console.log('===========================================\n');
     
     try {
+        console.log(`[Blog] Post date: ${POST_DATE} (${BLOG_TZ}) | Model: ${MODEL}`);
+
         // Phase 1: Load foundation
         const verses = loadFoundation();
         
@@ -608,6 +649,7 @@ async function main() {
         if (DRY_RUN) {
             console.log('\n--- DRY RUN: no LLM call, nothing saved ---');
             console.log(`Model: ${MODEL} via ${BASE_URL.origin}`);
+            console.log(`Post date: ${POST_DATE} (${BLOG_TZ})`);
             console.log(`Chapter: ${chapterData.reference} (${chapterData.verseCount} verses)`);
             console.log(`Prompt length: ${prompt.length} chars`);
             console.log(`API key present: ${API_KEY ? 'yes' : 'NO — set LLM_API_KEY in .env'}`);
