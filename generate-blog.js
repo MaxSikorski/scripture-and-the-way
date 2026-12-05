@@ -553,17 +553,40 @@ const FOREIGN_SCRIPT = /[Ѐ-ӿ؀-ۿ฀-๿぀-ヿ㐀-鿿가-힯豈-﫿]/;
 //   Since August 2026, 31 closings did; none came true.
 function sequelPattern(books) {
     const names = [...books, 'Psalm'].map(b => b.replace(/ /g, '\\s+')).join('|');
-    return new RegExp(`\\b(?:${names})\\s+\\d+\\b|\\bnext\\s+chapter\\b|\\btomorrow\\s+we\\b|\\bwhere\\s+we\\s+left\\s+off\\b|\\bfinal\\s+chapter\\b`, 'i');
+    return new RegExp(`\\b(?:${names})\\s+\\d+\\b|\\bnext\\s+chapter\\b|\\btomorrow\\s+we\\b|\\bwhere\\s+we\\s+left\\s+off\\b|\\bfinal\\s+chapter\\b`, 'gi');
 }
 
-function hardProblems(parsedPost, books) {
+// "Psalm 23" and "psalms  23" both mean "Psalms 23".
+const sameRef = (a, b) => {
+    const n = s => s.toLowerCase().replace(/\s+/g, ' ').replace(/^psalm (\d)/, 'psalms $1').trim();
+    return n(a) === n(b);
+};
+
+// The first thing in `text` that names or promises a next chapter. Naming
+// today's own chapter is fine.
+function findSequel(text, books, todayRef) {
+    for (const m of (text || '').matchAll(sequelPattern(books))) {
+        if (!(todayRef && sameRef(m[0], todayRef))) return m[0];
+    }
+    return null;
+}
+
+function hardProblems(parsedPost, books, todayRef) {
     const problems = [];
     const all = [parsedPost.learnings, parsedPost.humanApplication, parsedPost.aiApplication, parsedPost.closing].join('\n');
     const foreign = all.match(new RegExp(`.{0,20}${FOREIGN_SCRIPT.source}+.{0,20}`));
     if (foreign) problems.push({ kind: 'foreign_script', text: foreign[0].trim() });
-    const sequel = (parsedPost.closing || '').match(sequelPattern(books));
-    if (sequel) problems.push({ kind: 'names_next_chapter', text: sequel[0] });
+    const sequel = findSequel(parsedPost.closing, books, todayRef);
+    if (sequel) problems.push({ kind: 'names_next_chapter', text: sequel });
     return problems;
+}
+
+// Last resort after the revision: drop the closing's sentences that promise a
+// next chapter. Returns the closing that is left ('' if nothing is).
+function dropSequelSentences(closing, books, todayRef) {
+    return (closing || '').split(/(?<=[.!?])\s+/)
+        .filter(s => !findSequel(s, books, todayRef))
+        .join(' ').trim();
 }
 
 function buildLintFeedback(lint, hard = []) {
@@ -735,7 +758,7 @@ async function main() {
         // scores badly or has a hard problem
         const books = getBooks(verses);
         let lint = lintParsedPost(parsedPost);
-        let hard = hardProblems(parsedPost, books);
+        let hard = hardProblems(parsedPost, books, chapterData.reference);
         console.log(`[Lint] Slop score: ${lint.per100w}/100w (${lint.total} violations in ${lint.words} words)`);
         for (const p of hard) console.log(`[Lint] Hard problem: ${p.kind}: "${p.text}"`);
         if (lint.per100w > SLOP_RETRY_THRESHOLD || hard.length) {
@@ -744,7 +767,7 @@ async function main() {
                 const retryParsed = parseLLMResponse(
                     await callLLMWithRetry(prompt + buildLintFeedback(lint, hard)));
                 const retryLint = lintParsedPost(retryParsed);
-                const retryHard = hardProblems(retryParsed, books);
+                const retryHard = hardProblems(retryParsed, books, chapterData.reference);
                 console.log(`[Lint] Revision score: ${retryLint.per100w}/100w, hard problems: ${retryHard.length}`);
                 // Fewer hard problems wins; on a tie, the lower slop score.
                 if (retryHard.length < hard.length || (retryHard.length === hard.length && retryLint.per100w < lint.per100w)) {
@@ -763,7 +786,14 @@ async function main() {
         if (hard.some(p => p.kind === 'foreign_script')) {
             throw new Error(`draft still contains letters from another language after the revision: "${hard.find(p => p.kind === 'foreign_script').text}"`);
         }
-        for (const p of hard) console.log(`::warning::Published with a closing that names a chapter: "${p.text}"`);
+        // A next chapter that survived the revision: drop those sentences from
+        // the closing; if nothing is left, fail rather than publish a promise.
+        if (hard.some(p => p.kind === 'names_next_chapter')) {
+            const kept = dropSequelSentences(parsedPost.closing, books, chapterData.reference);
+            if (!kept) throw new Error(`the closing only promises a next chapter, even after the revision: "${parsedPost.closing}"`);
+            console.log(`::warning::Removed a closing sentence that named a next chapter ("${hard.find(p => p.kind === 'names_next_chapter').text}")`);
+            parsedPost.closing = kept;
+        }
 
         if (NO_SAVE) {
             console.log('\n--- NO-SAVE: output below, nothing written ---\n');
