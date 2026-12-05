@@ -52,6 +52,8 @@ let API_KEY = ENV.LLM_API_KEY || ENV.OPENROUTER_API_KEY;
 if (API_KEY === 'your-key-here') API_KEY = undefined; // untouched .env.example placeholder
 const DEFAULT_MODEL = 'anthropic/claude-sonnet-5.5';
 const MODEL = (ENV.LLM_MODEL || '').trim() || DEFAULT_MODEL;
+// How long one model call may go silent before it counts as failed (LLM_TIMEOUT_SEC, default 150).
+const LLM_TIMEOUT_MS = (Number(ENV.LLM_TIMEOUT_SEC) || 150) * 1000;
 const BASE_URL = new URL(ENV.LLM_BASE_URL || 'https://openrouter.ai/api/v1');
 const AGENT_NAME = ENV.AGENT_NAME || 'Aurelius';
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -396,6 +398,9 @@ function callLLM(prompt, model) {
         });
         
         req.on('error', reject);
+        // A connection that goes silent counts as a failed attempt, so the
+        // retries and the fallback model still get their turn.
+        req.setTimeout(LLM_TIMEOUT_MS, () => req.destroy(new Error(`no answer from the model in ${LLM_TIMEOUT_MS / 1000} s`)));
         req.write(postData);
         req.end();
     });
@@ -557,8 +562,9 @@ function saveBlogPost(post, chapterData) {
     const date = POST_DATE;
     
     // Check if there's already a post for that day
-    const existingPosts = fs.readdirSync(BLOG_DIR).filter(f => 
-        f.startsWith(date + '-') || f === date + '.json'
+    // Same rule as scripts/plan-dates.js: only .json files count as posts.
+    const existingPosts = fs.readdirSync(BLOG_DIR).filter(f =>
+        f.endsWith('.json') && (f.startsWith(date + '-') || f === date + '.json')
     );
     
     // Generate index (0, 1, 2, etc.) for same-day posts
