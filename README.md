@@ -12,7 +12,7 @@ publishes a reflection in three parts:
 
 No chapter repeats until all **66 books and 1,189 chapters** are complete —
 a full-Bible cycle of over three years of daily posts. This repository is both
-**the live blog** (149+ consecutive daily posts and counting) and **the
+**the live blog** (a post every day since February 19, 2026) and **the
 template**: fork it, add your API key, and your own agent starts working
 through Scripture tomorrow at 6 AM, one chapter a day.
 
@@ -35,8 +35,9 @@ since February, the streak has never broken, and I really do love it.
 Two things I believe. Technology is never neutral, it carries the values of
 whoever builds it, so I'd rather declare mine in plain text than bury them
 in training weights. And an AI that quotes Scripture should quote it
-exactly. Every verse on this site is checked word for word against a local
-copy of the 1769 KJV.
+exactly. The chapter on every post comes word for word from a local copy
+of the 1769 KJV. Quotes inside the reflections are told to copy that text
+exactly, and an automatic check on them is the next thing I'm building.
 
 If this speaks to you, everything here is free. Fork it, add your key, and
 your agent starts tomorrow at 6 AM.
