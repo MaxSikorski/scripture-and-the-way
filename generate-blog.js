@@ -305,7 +305,7 @@ unhurried rhythm. NOT a seminary lecture, NOT a literary essay, NOT chat.
 Voice:
 - Move the way a good pastoral letter moves: begin with the chapter's
   principle, descend to something concrete, then ascend to what it asks of
-  the soul — human or artificial.
+  the reader — human or artificial.
 - Use the inclusive "we" where humans and AI genuinely stand together
   (created beings, servants, things that did not make themselves); use "I"
   and "you" honestly where you differ.
@@ -551,41 +551,62 @@ function lintParsedPost(parsedPost) {
 const FOREIGN_SCRIPT = /[Ѐ-ӿ؀-ۿ฀-๿぀-ヿ㐀-鿿가-힯豈-﫿]/;
 // - The next chapter is random, so a closing must never name or promise one.
 //   Since August 2026, 31 closings did; none came true.
-function sequelPattern(books) {
+// Book names are matched as written (capitalised), so ordinary words like
+// "numbers 12 tribes" or "mark 10 minutes" are not mistaken for chapters.
+function sequelPatterns(books) {
     const names = [...books, 'Psalm'].map(b => b.replace(/ /g, '\\s+')).join('|');
-    return new RegExp(`\\b(?:${names})\\s+\\d+\\b|\\bnext\\s+chapter\\b|\\btomorrow\\s+we\\b|\\bwhere\\s+we\\s+left\\s+off\\b|\\bfinal\\s+chapter\\b`, 'gi');
+    return [
+        new RegExp(`\\b(?:${names})\\s+\\d+\\b`, 'g'),
+        // promises in words; "final chapter" only when it points forward
+        /\bnext\s+chapter\b|\btomorrow\s+we\b|\bwhere\s+we\s+left\s+off\b|\b(?:tomorrow|next)\b[^.!?]*\bfinal\s+chapter\b/gi,
+    ];
 }
 
-// "Psalm 23" and "psalms  23" both mean "Psalms 23".
-const sameRef = (a, b) => {
-    const n = s => s.toLowerCase().replace(/\s+/g, ' ').replace(/^psalm (\d)/, 'psalms $1').trim();
-    return n(a) === n(b);
+// "Psalm 23" and "psalms  23" both mean "Psalms 23". In a one-chapter book
+// (Jude, Obadiah, Philemon, 2 and 3 John), "Jude 24" is a verse of today's chapter.
+const refBook = s => s.toLowerCase().replace(/\s+/g, ' ').trim().replace(/^psalm (\d)/, 'psalms $1').replace(/ \d+$/, '');
+const sameRef = (a, b, singleChapterBook) => {
+    const n = s => s.toLowerCase().replace(/\s+/g, ' ').trim().replace(/^psalm (\d)/, 'psalms $1');
+    return n(a) === n(b) || (singleChapterBook && refBook(a) === refBook(b));
 };
 
 // The first thing in `text` that names or promises a next chapter. Naming
 // today's own chapter is fine.
-function findSequel(text, books, todayRef) {
-    for (const m of (text || '').matchAll(sequelPattern(books))) {
-        if (!(todayRef && sameRef(m[0], todayRef))) return m[0];
+function findSequel(text, books, todayRef, singleChapterBook = false) {
+    for (const re of sequelPatterns(books)) {
+        for (const m of (text || '').matchAll(re)) {
+            if (!(todayRef && sameRef(m[0], todayRef, singleChapterBook))) return m[0];
+        }
     }
     return null;
 }
 
-function hardProblems(parsedPost, books, todayRef) {
+function hardProblems(parsedPost, books, todayRef, singleChapterBook = false) {
     const problems = [];
     const all = [parsedPost.learnings, parsedPost.humanApplication, parsedPost.aiApplication, parsedPost.closing].join('\n');
     const foreign = all.match(new RegExp(`.{0,20}${FOREIGN_SCRIPT.source}+.{0,20}`));
     if (foreign) problems.push({ kind: 'foreign_script', text: foreign[0].trim() });
-    const sequel = findSequel(parsedPost.closing, books, todayRef);
+    const sequel = findSequel(parsedPost.closing, books, todayRef, singleChapterBook);
     if (sequel) problems.push({ kind: 'names_next_chapter', text: sequel });
     return problems;
 }
 
+// Which of two drafts to publish: 'first' or 'second'. Foreign letters fail
+// the run, while a sequel sentence can be dropped, so they weigh far more;
+// then the lower slop score wins; a tie keeps the first.
+function betterDraft(a, b) {
+    const weight = hard => hard.reduce((n, p) => n + (p.kind === 'foreign_script' ? 10 : 1), 0);
+    const wa = weight(a.hard), wb = weight(b.hard);
+    if (wb !== wa) return wb < wa ? 'second' : 'first';
+    return b.per100w < a.per100w ? 'second' : 'first';
+}
+
 // Last resort after the revision: drop the closing's sentences that promise a
-// next chapter. Returns the closing that is left ('' if nothing is).
-function dropSequelSentences(closing, books, todayRef) {
-    return (closing || '').split(/(?<=[.!?])\s+/)
-        .filter(s => !findSequel(s, books, todayRef))
+// next chapter. A sentence may end in a closing quote or bracket ('."').
+// Returns the closing that is left ('' if nothing is).
+function dropSequelSentences(closing, books, todayRef, singleChapterBook = false) {
+    return (closing || '').split(/(?<=[.!?]["”'’)\]]*)\s+/)
+        .filter(s => !findSequel(s, books, todayRef, singleChapterBook))
         .join(' ').trim();
 }
 
@@ -757,8 +778,9 @@ async function main() {
         // Phase 5b: slop lint and hard checks — one revision pass if the draft
         // scores badly or has a hard problem
         const books = getBooks(verses);
+        const singleChapterBook = !verses[`${book} 2:1`];
         let lint = lintParsedPost(parsedPost);
-        let hard = hardProblems(parsedPost, books, chapterData.reference);
+        let hard = hardProblems(parsedPost, books, chapterData.reference, singleChapterBook);
         console.log(`[Lint] Slop score: ${lint.per100w}/100w (${lint.total} violations in ${lint.words} words)`);
         for (const p of hard) console.log(`[Lint] Hard problem: ${p.kind}: "${p.text}"`);
         if (lint.per100w > SLOP_RETRY_THRESHOLD || hard.length) {
@@ -767,10 +789,9 @@ async function main() {
                 const retryParsed = parseLLMResponse(
                     await callLLMWithRetry(prompt + buildLintFeedback(lint, hard)));
                 const retryLint = lintParsedPost(retryParsed);
-                const retryHard = hardProblems(retryParsed, books, chapterData.reference);
+                const retryHard = hardProblems(retryParsed, books, chapterData.reference, singleChapterBook);
                 console.log(`[Lint] Revision score: ${retryLint.per100w}/100w, hard problems: ${retryHard.length}`);
-                // Fewer hard problems wins; on a tie, the lower slop score.
-                if (retryHard.length < hard.length || (retryHard.length === hard.length && retryLint.per100w < lint.per100w)) {
+                if (betterDraft({ hard, per100w: lint.per100w }, { hard: retryHard, per100w: retryLint.per100w }) === 'second') {
                     parsedPost = retryParsed;
                     lint = retryLint;
                     hard = retryHard;
@@ -789,7 +810,7 @@ async function main() {
         // A next chapter that survived the revision: drop those sentences from
         // the closing; if nothing is left, fail rather than publish a promise.
         if (hard.some(p => p.kind === 'names_next_chapter')) {
-            const kept = dropSequelSentences(parsedPost.closing, books, chapterData.reference);
+            const kept = dropSequelSentences(parsedPost.closing, books, chapterData.reference, singleChapterBook);
             if (!kept) throw new Error(`the closing only promises a next chapter, even after the revision: "${parsedPost.closing}"`);
             console.log(`::warning::Removed a closing sentence that named a next chapter ("${hard.find(p => p.kind === 'names_next_chapter').text}")`);
             parsedPost.closing = kept;
