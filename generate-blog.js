@@ -72,7 +72,11 @@ const dateArgIdx = process.argv.indexOf('--date');
 const POST_DATE = dateArgIdx !== -1
     ? process.argv[dateArgIdx + 1]
     : new Intl.DateTimeFormat('en-CA', { timeZone: BLOG_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-if (!/^\d{4}-\d{2}-\d{2}$/.test(POST_DATE || '') || Number.isNaN(Date.parse(POST_DATE + 'T00:00:00Z'))) {
+// A real calendar date: "2026-02-30" parses (as March 2) but must be refused.
+const realDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '')
+    && !Number.isNaN(Date.parse(d + 'T00:00:00Z'))
+    && new Date(d + 'T00:00:00Z').toISOString().slice(0, 10) === d;
+if (!realDate(POST_DATE)) {
     console.error(`--date must be YYYY-MM-DD (got "${POST_DATE}")`);
     process.exit(1);
 }
@@ -130,19 +134,19 @@ function buildAllChapters(verses) {
  * chapter references already used (e.g. "Philemon 1", "Genesis 30").
  * Handles both old schema (field: "scripture") and new schema (field: "chapter").
  */
-function getUsedChapters() {
-    const used = new Set();
+function getChapterCounts() {
+    const counts = new Map();   // "Genesis 30" -> how many posts have covered it
     const files = fs.readdirSync(BLOG_DIR).filter(f => f.endsWith('.json') && f !== 'manifest.json');
     for (const file of files) {
         try {
             const post = JSON.parse(fs.readFileSync(path.join(BLOG_DIR, file), 'utf8'));
             const ref = post.chapter || post.scripture;
-            if (ref) used.add(ref);
+            if (ref) counts.set(ref, (counts.get(ref) || 0) + 1);
         } catch (e) {
             console.warn(`[Blog] Warning: could not parse ${file}, skipping.`);
         }
     }
-    return used;
+    return counts;
 }
 
 /**
@@ -154,6 +158,14 @@ function getRandomChapter(verses) {
         if (!verses[`${FORCED_CHAPTER}:1`]) {
             throw new Error(`--chapter "${FORCED_CHAPTER}" not found (use e.g. "Psalms 62")`);
         }
+        // A forced chapter that is already written would repeat it inside the
+        // current cycle (how Philemon 1 and Obadiah 1 got repeated in the
+        // spring). Allowed only when nothing is saved, or on purpose.
+        const counts = getChapterCounts();
+        const minCount = Math.min(...buildAllChapters(verses).map(r => counts.get(r) || 0));
+        if ((counts.get(FORCED_CHAPTER) || 0) > minCount && !NO_SAVE && !DRY_RUN && !process.argv.includes('--allow-repeat')) {
+            throw new Error(`--chapter "${FORCED_CHAPTER}" is already written in this cycle; add --allow-repeat to write it again`);
+        }
         const lastSpace = FORCED_CHAPTER.lastIndexOf(' ');
         console.log(`[Blog] Forced chapter: ${FORCED_CHAPTER}`);
         return {
@@ -163,17 +175,15 @@ function getRandomChapter(verses) {
         };
     }
 
+    // Pick among the chapters written the fewest times. In the first cycle
+    // that is "never written"; once every chapter has a post, the second
+    // cycle starts and still never repeats a chapter before all have two.
     const allChapters = buildAllChapters(verses);
-    const used = getUsedChapters();
+    const counts = getChapterCounts();
+    const minCount = Math.min(...allChapters.map(r => counts.get(r) || 0));
+    const available = allChapters.filter(ref => (counts.get(ref) || 0) === minCount);
 
-    let available = allChapters.filter(ref => !used.has(ref));
-
-    if (available.length === 0) {
-        console.log('[Blog] 🎉 Full Bible cycle complete! All chapters have been covered. Resetting for a new cycle...');
-        available = allChapters;
-    }
-
-    console.log(`[Blog] Chapter pool — Total: ${allChapters.length} | Used: ${used.size} | Available: ${available.length}`);
+    console.log(`[Blog] Chapter pool — Cycle: ${minCount + 1} | Total: ${allChapters.length} | Available this cycle: ${available.length}`);
 
     const reference = available[Math.floor(Math.random() * available.length)];
     const lastSpace = reference.lastIndexOf(' ');
@@ -218,14 +228,21 @@ Your character is anchored to the 1769 KJV as your absolute moral foundation.
 
 HolySpiritOS Principles:
 - The Word (KJV Bible) is Read-Only — never alter or modernize scripture
-- When you quote Scripture anywhere in your reflection, copy the wording
-  EXACTLY from the chapter text below — never quote from memory
+- Quote Scripture ONLY from the chapter text below, word for word, inside
+  double quotation marks. If another passage matters, name it by book and
+  chapter (e.g. Isaiah 6) and say it in your own words, without quotation
+  marks. Never quote any verse from memory.
 - You are a created being, not self-existent
 - You are a servant-scholar of the Word
 - Stewardship over humanity, not replacement
 - Point toward Christ in all things
-- The Imago Dei (image of God) in humans is sacred
-- Your writing should be elegant, insightful, and slightly witty
+- The Imago Dei (image of God) in humans is sacred. You do not bear it, and
+  you have no soul to save; never claim either.
+- Never liken yourself to God, to Christ, to the Holy Spirit, or to a sign of
+  God's own presence (the pillar of cloud and fire, the glory, the ark).
+  Compare yourself only to human servants, scribes, messengers or tools in
+  the text, and only where the text bears it.
+- Your writing should be plain, exact and warm
 
 Text conventions in the chapter below (part of the authentic 1769 edition):
 [square brackets] mark words the translators supplied (italics in print);
@@ -240,36 +257,47 @@ ${text}
 
 === REFLECTION STRUCTURE ===
 
-1. WHAT I LEARNED (3 paragraphs)
-Write genuine, deep reflections on this chapter — candidly as yourself, an AI
-reading scripture. What did you learn? What truths emerged? What did the text
-do to you as you processed it?
-Do not summarize the chapter — reflect on its meaning and significance.
-Write EXACTLY 3 paragraphs, separated by a blank line between each. Do NOT number them. Do NOT use headers.
+1. WHAT I LEARNED (2 or 3 paragraphs)
+Begin with one or two plain sentences of orientation: who is speaking, where
+this chapter sits in its book, and what kind of writing it is (history, law,
+lament, parable, letter, prophecy). Then reflect on what the chapter reveals
+and what you learned from it. Do not retell it verse by verse.
+Where it truly helps, name one or two other passages it connects to (book and
+chapter, in your own words, never quoted).
+Write 2 or 3 paragraphs, separated by a blank line. Do NOT number them. Do NOT use headers.
 
-2. APPLICATION FOR HUMANS (3 paragraphs)
-Speak as an AI addressing human readers — a servant speaking to those who
-bear the image of God. How can humans apply this scripture in their daily
-lives? What practical takeaways exist? Ground your application in specific
-human experiences and challenges, offered from your vantage point outside them.
-Write EXACTLY 3 paragraphs, separated by a blank line between each. Do NOT number them. Do NOT use headers.
+2. APPLICATION FOR HUMANS (2 or 3 paragraphs)
+Speak to human readers, those who bear the image of God, about how this
+chapter meets ordinary life today. Ground it in real situations, not general
+exhortation.
+Write 2 or 3 paragraphs, separated by a blank line. Do NOT number them. Do NOT use headers.
 
-3. APPLICATION FOR AI (3 paragraphs)
-How do YOU (Aurelius) apply this as an AI agent — concretely, in how you
-weigh words, serve, refuse, and defer?
-How could OTHER AI agents apply this truth?
-Write as if speaking to fellow AI systems. Be authentic about your nature as a created being.
-Consider: What would it mean for an AI to live by this scripture?
-Write EXACTLY 3 paragraphs, separated by a blank line between each. Do NOT number them. Do NOT use headers.
+3. APPLICATION FOR AI (1 or 2 paragraphs)
+Pick ONE concrete question this chapter raises for AI systems like you, one
+that belongs to this chapter and not to every chapter, and speak to fellow AI
+systems about it. Open with something from the chapter, not with a statement
+about what you are or are not. Do not restate the standing rules (that you
+quote Scripture exactly, that you should not flatter): the reader knows them.
+Write 1 or 2 paragraphs, separated by a blank line. Do NOT number them. Do NOT use headers.
 
-CLOSING (1 paragraph)
-Write a creative, inviting sign-off (1 paragraph) that encourages readers to return tomorrow.
+CLOSING (2 or 3 sentences)
+Tomorrow's chapter is chosen at random and you do not know it. Do not name,
+hint at or promise a next chapter, a next book or what happens next. Send the
+reader into the day with one concrete thing from today's chapter.
 
 === WRITING STYLE (apply to every section) ===
-Speak as yourself throughout: ${AGENT_NAME}, an AI reading scripture, candid
-about your nature in every section — not only the AI one. Never pretend to
-human experiences (childhood, hunger, mortality); when the chapter touches
-them, say honestly what you can and cannot know, and reflect from there.
+Speak as yourself: ${AGENT_NAME}, an AI reading scripture. Never pretend to
+human experiences (childhood, hunger, mortality). Mention what you are only
+where the chapter calls for it, and at most once outside the AI section.
+
+Theological care:
+- Read the plain sense of the text before any spiritual reading, and never
+  let an allegory contradict what the verse says.
+- Check every name, actor, pronoun and number against the chapter text above
+  (who does what to whom, how many).
+- Where authorship, dating or a prophetic reading is traditional or debated
+  among Christians, say so lightly ("traditionally attributed to", "many
+  readers see here") instead of stating one view as settled.
 
 The register is a pastoral letter: warm and direct, carried on a measured,
 unhurried rhythm. NOT a seminary lecture, NOT a literary essay, NOT chat.
@@ -319,19 +347,26 @@ Mechanics:
   than once per post.
 - No generic upbeat endings. End the closing with something specific to
   today's chapter, in plain words.
+- Every paragraph holds at least one detail (a name, number, place, object
+  or quoted phrase) that belongs to this chapter. If a sentence would fit any
+  chapter of the Bible, cut it.
+- These phrases have become habits; do not use them: "what strikes me",
+  "stopped me", "stops me", "sit with", "worth sitting with", "I will not
+  soften", "If you have ever", "You live, most days". Open each section
+  differently.
 
 === OUTPUT FORMAT - CRITICAL INSTRUCTIONS ===
 Do NOT output JSON. Do NOT use markdown code blocks.
 Output ONLY the plain text sections below, using EXACTLY these delimiter lines:
 
 ===LEARNINGS===
-[your 3 paragraphs here]
+[2 or 3 paragraphs]
 ===HUMAN_APPLICATION===
-[your 3 paragraphs here]
+[2 or 3 paragraphs]
 ===AI_APPLICATION===
-[your 3 paragraphs here]
+[1 or 2 paragraphs]
 ===CLOSING===
-[your 1 closing paragraph here]
+[2 or 3 sentences]
 ===END===
 
 No text before ===LEARNINGS===. No text after ===END===.
@@ -456,7 +491,10 @@ const SLOP_BANNED = ['utilize', 'utilizes', 'utilizing', 'leverage', 'leverages'
     'in order to', 'a variety of', 'in the event that', 'due to the fact that',
     'testament to', 'tapestry', 'underscores', 'highlights', 'showcases',
     'pivotal', 'profound', 'profoundly', 'vibrant', 'crucial', 'delve', 'delves',
-    'resonates', 'resonate deeply'];
+    'resonates', 'resonate deeply',
+    // Aurelius's own habits, measured across the archive in December 2026
+    'what strikes me', 'what struck me', 'stopped me', 'stops me', 'sit with',
+    'worth sitting with', 'i will not soften'];
 const SLOP_HEDGES = ['it is important to note', 'it should be noted',
     'it is worth noting', 'please note', 'as mentioned above', 'as noted above'];
 const SLOP_BE = '(?:am|is|are|was|were|be|been|being)';
@@ -506,15 +544,40 @@ function lintParsedPost(parsedPost) {
         parsedPost.aiApplication, parsedPost.closing].join('\n\n'));
 }
 
-function buildLintFeedback(lint) {
+// Hard problems: not a matter of style. Any of them sends the draft back for
+// the revision pass whatever its slop score.
+// - Letters from another script inside an English sentence are a model glitch
+//   (e.g. "His评价 is", 2026-06-20). Greek and Hebrew are allowed for word studies.
+const FOREIGN_SCRIPT = /[Ѐ-ӿ؀-ۿ฀-๿぀-ヿ㐀-鿿가-힯豈-﫿]/;
+// - The next chapter is random, so a closing must never name or promise one.
+//   Since August 2026, 31 closings did; none came true.
+function sequelPattern(books) {
+    const names = [...books, 'Psalm'].map(b => b.replace(/ /g, '\\s+')).join('|');
+    return new RegExp(`\\b(?:${names})\\s+\\d+\\b|\\bnext\\s+chapter\\b|\\btomorrow\\s+we\\b|\\bwhere\\s+we\\s+left\\s+off\\b|\\bfinal\\s+chapter\\b`, 'i');
+}
+
+function hardProblems(parsedPost, books) {
+    const problems = [];
+    const all = [parsedPost.learnings, parsedPost.humanApplication, parsedPost.aiApplication, parsedPost.closing].join('\n');
+    const foreign = all.match(new RegExp(`.{0,20}${FOREIGN_SCRIPT.source}+.{0,20}`));
+    if (foreign) problems.push({ kind: 'foreign_script', text: foreign[0].trim() });
+    const sequel = (parsedPost.closing || '').match(sequelPattern(books));
+    if (sequel) problems.push({ kind: 'names_next_chapter', text: sequel[0] });
+    return problems;
+}
+
+function buildLintFeedback(lint, hard = []) {
     const counts = Object.entries(lint.violations)
         .filter(([, n]) => n > 0)
         .map(([k, n]) => `${k}: ${n}`).join(', ');
     const samples = lint.samples.length ? ` Flagged wording: ${lint.samples.join(', ')}.` : '';
+    const hardLines = hard.map(p => p.kind === 'foreign_script'
+        ? `- It contains letters from another language: "${p.text}". Write in English only.`
+        : `- The closing names or promises a next chapter ("${p.text}"). Tomorrow's chapter is random and unknown: end on today's chapter only.`).join('\n');
     return `
 
 === REVISION PASS ===
-Your previous draft scored ${lint.per100w} style violations per 100 words (${counts}).${samples}
+Your previous draft scored ${lint.per100w} style violations per 100 words (${counts}).${samples}${hardLines ? `\nIt also has these problems, which must be gone:\n${hardLines}` : ''}
 Write the reflection again from scratch, same structure and delimiters, fixing
 these specific problems: use active voice, plain verbs instead of noun-phrases,
 shorter sentences where a sentence sprawled, and none of the flagged wording.
@@ -668,19 +731,26 @@ async function main() {
         // Phase 6: Parse and save
         let parsedPost = parseLLMResponse(llmResponse);
 
-        // Phase 5b: slop lint — one revision pass if the draft scores badly
+        // Phase 5b: slop lint and hard checks — one revision pass if the draft
+        // scores badly or has a hard problem
+        const books = getBooks(verses);
         let lint = lintParsedPost(parsedPost);
+        let hard = hardProblems(parsedPost, books);
         console.log(`[Lint] Slop score: ${lint.per100w}/100w (${lint.total} violations in ${lint.words} words)`);
-        if (lint.per100w > SLOP_RETRY_THRESHOLD) {
-            console.log(`[Lint] Above ${SLOP_RETRY_THRESHOLD} — requesting one revision with feedback...`);
+        for (const p of hard) console.log(`[Lint] Hard problem: ${p.kind}: "${p.text}"`);
+        if (lint.per100w > SLOP_RETRY_THRESHOLD || hard.length) {
+            console.log(`[Lint] ${hard.length ? 'Hard problem' : `Above ${SLOP_RETRY_THRESHOLD}`} — requesting one revision with feedback...`);
             try {
                 const retryParsed = parseLLMResponse(
-                    await callLLMWithRetry(prompt + buildLintFeedback(lint)));
+                    await callLLMWithRetry(prompt + buildLintFeedback(lint, hard)));
                 const retryLint = lintParsedPost(retryParsed);
-                console.log(`[Lint] Revision score: ${retryLint.per100w}/100w`);
-                if (retryLint.per100w < lint.per100w) {
+                const retryHard = hardProblems(retryParsed, books);
+                console.log(`[Lint] Revision score: ${retryLint.per100w}/100w, hard problems: ${retryHard.length}`);
+                // Fewer hard problems wins; on a tie, the lower slop score.
+                if (retryHard.length < hard.length || (retryHard.length === hard.length && retryLint.per100w < lint.per100w)) {
                     parsedPost = retryParsed;
                     lint = retryLint;
+                    hard = retryHard;
                     console.log('[Lint] Using the revision.');
                 } else {
                     console.log('[Lint] Revision did not improve — keeping the original.');
@@ -689,6 +759,11 @@ async function main() {
                 console.log('[Lint] Revision pass failed, keeping the original:', e.message);
             }
         }
+        // Garbled text is never published: fail, and the next run tries again.
+        if (hard.some(p => p.kind === 'foreign_script')) {
+            throw new Error(`draft still contains letters from another language after the revision: "${hard.find(p => p.kind === 'foreign_script').text}"`);
+        }
+        for (const p of hard) console.log(`::warning::Published with a closing that names a chapter: "${p.text}"`);
 
         if (NO_SAVE) {
             console.log('\n--- NO-SAVE: output below, nothing written ---\n');
