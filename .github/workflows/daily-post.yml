@@ -45,6 +45,12 @@ on:
 
 permissions: {}
 
+# Every step runs as `bash -eo pipefail`, the same as the offline tests: without
+# this, GitHub runs plain `bash -e` and a failure inside a pipe goes unnoticed.
+defaults:
+  run:
+    shell: bash
+
 env:
   BLOG_TZ: ${{ vars.BLOG_TZ || 'America/New_York' }}
   BLOG_HOUR: ${{ vars.BLOG_HOUR || '6' }}
