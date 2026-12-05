@@ -18,6 +18,9 @@ async function initStreak() {
         return;
     }
 
+    registry = registry.filter(entry => entry && typeof entry.filename === 'string' &&
+        /^\d{4}-\d{2}-\d{2}(-[\w-]+)?\.json$/.test(entry.filename));
+
     // filename "YYYY-MM-DD[-n].json" -> date string "YYYY-MM-DD"
     const titlesByDate = {};
     for (const entry of registry) {
@@ -26,7 +29,7 @@ async function initStreak() {
     }
     const dates = new Set(Object.keys(titlesByDate));
     const chaptersCovered = new Set(registry.map(e => e.title)).size;
-    const versesRead = registry.reduce((sum, e) => sum + (e.verseCount || 0), 0);
+    const versesRead = registry.reduce((sum, e) => sum + (typeof e.verseCount === 'number' && Number.isFinite(e.verseCount) ? e.verseCount : 0), 0);
     const pct = Math.round(chaptersCovered / TOTAL_CHAPTERS * 1000) / 10;
 
     const stats = computeStreaks(dates);

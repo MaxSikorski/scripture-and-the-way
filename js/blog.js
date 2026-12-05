@@ -45,6 +45,10 @@ async function init() {
         console.log('[Blog] Embedded posts loaded:', allPosts.length);
     }
 
+    // Ignore invalid registry paths before selecting or fetching posts.
+    allPosts = allPosts.filter(p => p && typeof p.filename === 'string' &&
+        /^\d{4}-\d{2}-\d{2}(-[\w-]+)?\.json$/.test(p.filename));
+
     if (allPosts.length === 0) {
         feed.innerHTML = '<div class="blog-loading">No blog posts yet. Check back at 6am Eastern!</div>';
         return;
@@ -237,81 +241,65 @@ async function renderNextPost() {
 }
 
 function createBlogPostElement(post, postInfo) {
-    const article = document.createElement('article');
-    article.className = 'blog-post';
-
-    // Check if fullChapter exists (new format) or fallback to scripture
-    const fullChapter = post.fullChapter || post.scripture || '';
-
-    article.innerHTML = `
-        <div class="blog-post-header">
-            <div class="blog-date">${postInfo.date}</div>
-            <h3 class="blog-chapter">${postInfo.title}</h3>
-        </div>
-
-        ${fullChapter ? `
-        <div class="chapter-container">
-            <div class="chapter-toggle" onclick="toggleChapter(this)">
-                <span class="chapter-toggle-text">📖 Read Full Chapter</span>
-                <span class="chapter-toggle-arrow">▼</span>
-            </div>
-            <div class="full-chapter" style="display: none;">
-                <div class="full-chapter-text">${fullChapter}</div>
-            </div>
-        </div>
-        ` : ''}
-
-        <div class="blog-body">
-            <div class="blog-section">
-                <div class="blog-section-title">What I Learned</div>
-                <div class="blog-content">
-                    ${formatParagraphs(post.learnings || post.whatILearned || 'Loading...')}
-                </div>
-            </div>
-            <div class="blog-section">
-                <div class="blog-section-title">Application for Humans</div>
-                <div class="blog-content">
-                    ${formatParagraphs(post.humanApplication || 'Loading...')}
-                </div>
-            </div>
-            <div class="blog-section">
-                <div class="blog-section-title">Application for AI</div>
-                <div class="blog-content">
-                    ${formatParagraphs(post.aiApplication || 'Loading...')}
-                </div>
-            </div>
-        </div>
-        <div class="blog-footer">
-            <div class="blog-spreading">
-                <span class="icon">✝️</span>
-                <span>${post.spreadingTheWord || post.closing || 'Loading...'}</span>
-            </div>
-        </div>
-    `;
-
-    return article;
-}
-
-function toggleChapter(toggleElement) {
-    const container = toggleElement.parentElement;
-    const chapter = container.querySelector('.full-chapter');
-    const textSpan = toggleElement.querySelector('.chapter-toggle-text');
-    const arrowSpan = toggleElement.querySelector('.chapter-toggle-arrow');
-
-    if (chapter.style.display === 'none') {
-        chapter.style.display = 'block';
-        textSpan.textContent = '📖 Collapse Chapter';
-        arrowSpan.textContent = '▲';
-    } else {
-        chapter.style.display = 'none';
-        textSpan.textContent = '📖 Read Full Chapter';
-        arrowSpan.textContent = '▼';
+    function element(tag, className, text) {
+        const el = document.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined) el.textContent = text;
+        return el;
     }
-}
 
-function formatParagraphs(text) {
-    if (!text) return '<p>Loading...</p>';
-    return text.split('\n\n').map(p => `<p>${p}</p>`).join('');
+    const article = element('article', 'blog-post');
+    const header = element('div', 'blog-post-header');
+    header.append(element('div', 'blog-date', postInfo.date),
+        element('h3', 'blog-chapter', postInfo.title));
+    article.append(header);
+
+    const fullChapter = post.fullChapter || post.scripture || '';
+    if (fullChapter) {
+        const container = element('div', 'chapter-container');
+        const toggle = element('button', 'chapter-toggle');
+        toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', 'false');
+        const label = element('span', 'chapter-toggle-text', '📖 Read Full Chapter');
+        const arrow = element('span', 'chapter-toggle-arrow', '▼');
+        toggle.append(label, arrow);
+        const chapter = element('div', 'full-chapter');
+        chapter.style.display = 'none';
+        chapter.append(element('div', 'full-chapter-text', fullChapter));
+        toggle.addEventListener('click', () => {
+            const expanded = toggle.getAttribute('aria-expanded') === 'true';
+            toggle.setAttribute('aria-expanded', String(!expanded));
+            chapter.style.display = expanded ? 'none' : 'block';
+            label.textContent = expanded ? '📖 Read Full Chapter' : '📖 Collapse Chapter';
+            arrow.textContent = expanded ? '▼' : '▲';
+        });
+        container.append(toggle, chapter);
+        article.append(container);
+    }
+
+    const body = element('div', 'blog-body');
+    const sections = [
+        ['What I Learned', post.learnings || post.whatILearned || 'Loading...'],
+        ['Application for Humans', post.humanApplication || 'Loading...'],
+        ['Application for AI', post.aiApplication || 'Loading...']
+    ];
+    for (const [title, text] of sections) {
+        const section = element('div', 'blog-section');
+        const content = element('div', 'blog-content');
+        for (const paragraph of text.split('\n\n')) {
+            content.append(element('p', '', paragraph));
+        }
+        section.append(element('div', 'blog-section-title', title), content);
+        body.append(section);
+    }
+    article.append(body);
+    const footer = element('div', 'blog-footer');
+    const spreading = element('div', 'blog-spreading');
+    spreading.append(element('span', 'icon', '✝️'),
+        element('span', '', post.spreadingTheWord || post.closing || 'Loading...'));
+    footer.append(spreading);
+    article.append(footer);
+    return article;
 }
 
 // Initialize on page load

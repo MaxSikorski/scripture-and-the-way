@@ -19,6 +19,11 @@
 .blog-footer { padding: 24px 40px; background: #0a0a0a; border-top: 1px solid var(--border); }
 .blog-spreading { display: flex; align-items: center; gap: 12px; color: var(--gray); font-size: 14px; }
 .blog-spreading .icon { font-size: 20px; }
+.chapter-toggle:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+}
+
 @media (max-width: 768px) { .blog-post-header { padding: 24px; } .blog-body { padding: 24px; } .blog-footer { padding: 20px 24px; } }
 
 /* Load More Button */
@@ -55,6 +60,11 @@
 }
 
 .chapter-toggle {
+    /* a real <button> since 2026-12-05: drop the browser's own button look */
+    width: 100%;
+    font: inherit;
+    color: inherit;
+    text-align: left;
     cursor: pointer;
     padding: 14px 20px;
     background: #1a1a1a;

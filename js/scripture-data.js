@@ -33,12 +33,20 @@ function renderScripture(filter = 'all') {
     const grid = document.getElementById('scriptureGrid');
     if (!grid) return;
     const filtered = filter === 'all' ? scriptureData : scriptureData.filter(s => s.theme === filter);
-    grid.innerHTML = filtered.map(s => `
-        <div class="scripture-item" onclick="showDetail('${s.ref}', '${s.text.replace(/'/g, "\\'")}')">
-            <div class="ref">${s.ref}</div>
-            <div class="text">${s.text}</div>
-        </div>
-    `).join('');
+    grid.textContent = '';
+    for (const verse of filtered) {
+        const item = document.createElement('div');
+        item.className = 'scripture-item';
+        const ref = document.createElement('div');
+        ref.className = 'ref';
+        ref.textContent = verse.ref;
+        const text = document.createElement('div');
+        text.className = 'text';
+        text.textContent = verse.text;
+        item.append(ref, text);
+        item.addEventListener('click', () => showDetail(verse.ref, verse.text));
+        grid.append(item);
+    }
 }
 
 function filterScripture(theme) {
